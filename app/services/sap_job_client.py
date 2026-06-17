@@ -1953,30 +1953,76 @@ class SAPClient:
         item_name: str,
         base_fg_code: str = None,
         *,
-        item_group_code: int = 100,
+        item_group_code: int = 115,
         sales_uom: str = 'PCS',
+        is_fg: bool | None = None,
     ) -> dict:
         """Ensure an item exists in SAP Item Master; create if missing.
 
         Returns:
             {'created': bool, 'item_code': str}
         """
+        from app.services.sap_push_service import (
+            build_sap_item_create_payload,
+            build_sap_process_component_payload,
+            is_process_routing_item_code,
+            resolve_sap_chapter_id,
+            sap_item_sync_patch_fields,
+            sap_process_component_sync_patch_fields,
+            sap_process_items_group,
+        )
+
+        config = current_app.config
         code = (item_code or '').strip()
         name = (item_name or '').strip() or code
         if not code:
             raise SAPClientError('Item code is required.')
+
+        fg_group = int(config.get('SAP_FG_ITEMS_GROUP', 100))
+        process_group = sap_process_items_group(config)
+        base_fg = (base_fg_code or '').strip()
+        is_process = is_process_routing_item_code(code, base_fg) or int(item_group_code) == process_group
+        if is_fg is None:
+            is_fg = bool(base_fg and code.upper() == base_fg.upper())
+            if not is_fg and not is_process:
+                is_fg = int(item_group_code) == fg_group
+        if is_process:
+            is_fg = False
+            item_group_code = process_group
+
+        chapter_id = resolve_sap_chapter_id(config, self)
+        fg_item_row = None
+        if base_fg:
+            try:
+                fg_item_row = self.fetch_item(base_fg)
+            except Exception as e:
+                _log.warning('Could not fetch base FG %s for tax copy: %s', base_fg, e)
+
         try:
             row = self.fetch_item(code)
             existing = str(row.get('ItemName') or '').strip()
             new_name = (name or '').strip()[:100]
-            # ItemCode unchanged; refresh ItemName when we have a proper display name.
+            if is_process:
+                patch_body = sap_process_component_sync_patch_fields(
+                    config,
+                    chapter_id=chapter_id,
+                    fg_item_row=fg_item_row,
+                )
+            else:
+                patch_body = sap_item_sync_patch_fields(
+                    config,
+                    items_group_code=int(item_group_code),
+                    is_fg=is_fg,
+                    chapter_id=chapter_id,
+                )
             if new_name and new_name.casefold() != code.casefold() and new_name != existing:
-                k = code.replace("'", "''")
-                try:
-                    self.patch(f"/Items('{k}')", {'ItemName': new_name})
-                    _log.info('SAP Item %s: ItemName updated', code)
-                except SAPClientError as pe:
-                    _log.warning('SAP Item %s: could not patch ItemName: %s', code, pe)
+                patch_body['ItemName'] = new_name
+            k = code.replace("'", "''")
+            try:
+                self.patch(f"/Items('{k}')", patch_body)
+                _log.info('SAP Item %s: master fields synced', code)
+            except SAPClientError as pe:
+                _log.warning('SAP Item %s: could not patch master fields: %s', code, pe)
             return {'created': False, 'item_code': code}
         except SAPClientError as e:
             msg = str(e)
@@ -1984,27 +2030,34 @@ class SAPClient:
             if '404' not in msg and 'Not Found' not in msg and 'No matching records' not in msg:
                 raise
         manufacturer_id = -1
-        if base_fg_code:
+        if fg_item_row:
+            manufacturer_id = fg_item_row.get('Manufacturer', -1)
+        elif base_fg:
             try:
-                fg_item = self.fetch_item(base_fg_code)
-                manufacturer_id = fg_item.get('Manufacturer', -1)
+                fg_item_row = self.fetch_item(base_fg)
+                manufacturer_id = fg_item_row.get('Manufacturer', -1)
             except Exception as e:
-                _log.warning(f'Could not fetch base FG {base_fg_code} for manufacturer: {e}')
+                _log.warning(f'Could not fetch base FG {base_fg} for manufacturer: {e}')
 
-        payload = {
-            'ItemCode': code[:50],
-            'ItemName': name[:100],
-            'ItemsGroupCode': int(item_group_code),
-            'InventoryUOM': (sales_uom or 'PCS')[:10],
-            'ManageBatchNumbers': 'tYES',
-            'GSTRelevnt': 'tYES',
-            'U_TaxRate': '18',
-            'Manufacturer': manufacturer_id,
-            'CostAccountingMethod': 'bis_FIFO',
-            'InventoryItem': 'tYES',
-            'SalesItem': 'tNO',
-            'PurchaseItem': 'tNO',
-        }
+        if is_process:
+            payload = build_sap_process_component_payload(
+                config,
+                item_code=code,
+                item_name=name,
+                chapter_id=chapter_id,
+                manufacturer=manufacturer_id,
+                fg_item_row=fg_item_row,
+            )
+        else:
+            payload = build_sap_item_create_payload(
+                config,
+                item_code=code,
+                item_name=name,
+                items_group_code=int(item_group_code),
+                is_fg=is_fg,
+                chapter_id=chapter_id,
+                manufacturer=manufacturer_id,
+            )
         try:
             self.create_item(payload)
             return {'created': True, 'item_code': code}

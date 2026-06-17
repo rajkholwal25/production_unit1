@@ -48,7 +48,7 @@ def sync_from_generator_save(payload, fg_id, config=None):
     coating = payload.get('coating', '')
     uom = _uom_code(config)
     fg_group = int((config or {}).get('SAP_FG_ITEMS_GROUP', 100))
-    comp_group = int((config or {}).get('SAP_COMPONENT_ITEMS_GROUP', 107))
+    comp_group = int((config or {}).get('SAP_COMPONENT_ITEMS_GROUP', 115))
     fg_name = resolve_fg_display_name(payload) or f'{material} {thickness_display(thickness) if thickness is not None else ""} {coating} FG'.strip()
     added = []
 

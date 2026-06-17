@@ -761,6 +761,7 @@ def batch_create_items():
     errors = []
 
     _log.info(f"Batch creating {len(items)} items in SAP.")
+    process_group = int(current_app.config.get('SAP_COMPONENT_ITEMS_GROUP', 115))
     for item in items:
         try:
             _log.debug(f"Ensuring item exists: {item.get('item_code')}")
@@ -768,8 +769,9 @@ def batch_create_items():
                 item_code=item.get('item_code', ''),
                 item_name=item.get('item_name', ''),
                 base_fg_code=item.get('base_fg_code', ''),
-                item_group_code=115,
-                sales_uom=item.get('uom', 'PCS')
+                item_group_code=process_group,
+                sales_uom=item.get('uom', 'PCS'),
+                is_fg=False,
             )
             if res.get('created'):
                 _log.info(f"Item {item.get('item_code')} created successfully.")

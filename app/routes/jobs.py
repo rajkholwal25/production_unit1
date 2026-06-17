@@ -2030,7 +2030,7 @@ def new_job():
                 )
                 # Map material-row index -> created detail line (only rows user filled create details)
                 detail_by_idx = {i: d for i, d in created_detail_links}
-                sap_item_group = current_app.config.get('SAP_BOM_PROCESS_ITEM_GROUP_CODE', 115)
+                sap_item_group = current_app.config.get('SAP_COMPONENT_ITEMS_GROUP', 115)
                 sap_item_uom = current_app.config.get('UNIT1_DEFAULT_UOM') or current_app.config.get('SAP_BOM_PROCESS_ITEM_UOM', 'KGS')
                 if sap_configured:
                     from app.services.sap_job_client import SAPClient
@@ -2254,7 +2254,7 @@ def new_job():
                                             sap_item_code,
                                             resolved_item_name,
                                             base_fg_code=base_fg_for_item or None,
-                                            item_group_code=100,
+                                            item_group_code=int(sap_item_group),
                                             sales_uom=req.get('uom', _unit1_default_uom()),
                                         )
                                     except Exception as e:
@@ -3172,7 +3172,7 @@ def _ensure_bom_routing_items_in_sap(job: JobMaster, bom: Bom, sap: SAPClient) -
     fg_code = (hdr.sap_fg_item_code or '') if hdr else ''
     fg_name = hdr.fg_display_label if hdr else 'FG'
     detail = bom.detail_line
-    sap_item_group = int(current_app.config.get('SAP_BOM_PROCESS_ITEM_GROUP_CODE', 115))
+    sap_item_group = int(current_app.config.get('SAP_COMPONENT_ITEMS_GROUP', 115))
     sap_item_uom = _unit1_default_uom()
     for step in bom.steps.order_by(BomStep.seq_no).all():
         pcode = (step.process_code or '').strip()
@@ -3755,7 +3755,7 @@ def edit_po_step(job_id, step_id):
         detail = bom.detail_line
         hl = _header_line_for_bom_step(job, step.output_item_code)
         base_fg = (hl.sap_fg_item_code or '').strip() if hl else ''
-        sap_item_group = int(current_app.config.get('SAP_BOM_PROCESS_ITEM_GROUP_CODE', 115))
+        sap_item_group = int(current_app.config.get('SAP_COMPONENT_ITEMS_GROUP', 115))
 
         delete_inp_ids: set[int] = set()
         for raw_id in request.form.getlist('delete_inp_ids'):

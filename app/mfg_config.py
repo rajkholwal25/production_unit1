@@ -364,10 +364,6 @@ class Config:
     ).lower() in ('1', 'true', 'yes')
 
     # SAP settings for BOM / Manufacturing process items
-    try:
-        SAP_BOM_PROCESS_ITEM_GROUP_CODE = int(os.getenv('SAP_BOM_PROCESS_ITEM_GROUP_CODE', '115'))
-    except ValueError:
-        SAP_BOM_PROCESS_ITEM_GROUP_CODE = 115
     UNIT1_DEFAULT_UOM = (os.getenv('UNIT1_DEFAULT_UOM', 'KGS') or 'KGS').strip().upper()
     SAP_BOM_PROCESS_ITEM_UOM = (
         os.getenv('SAP_BOM_PROCESS_ITEM_UOM', 'KGS').strip() or UNIT1_DEFAULT_UOM

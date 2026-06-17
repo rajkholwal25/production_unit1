@@ -75,7 +75,7 @@ class Config:
     SAP_RETRY = int(os.getenv('SAP_RETRY', '3'))
     # Item Master defaults (SAP B1)
     SAP_FG_ITEMS_GROUP = int(os.getenv('SAP_FG_ITEMS_GROUP', '100'))
-    SAP_COMPONENT_ITEMS_GROUP = int(os.getenv('SAP_COMPONENT_ITEMS_GROUP', '107'))
+    SAP_COMPONENT_ITEMS_GROUP = int(os.getenv('SAP_COMPONENT_ITEMS_GROUP', '115'))
     # UoM manual (-1): KGS for inventory/sales/purchase; packaging UoM code (e.g. Role)
     SAP_UOM_CODE = (os.getenv('SAP_UOM_CODE') or 'KGS').strip().upper()
     _uom_group = (os.getenv('SAP_UOM_GROUP_ENTRY') or '-1').strip()

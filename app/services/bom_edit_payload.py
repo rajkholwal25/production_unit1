@@ -620,7 +620,7 @@ def persist_bom_payload_block(
 
     sections = ensure_final_fg_section(sections)
 
-    sap_item_group = int(current_app.config.get('SAP_BOM_PROCESS_ITEM_GROUP_CODE', 115))
+    sap_item_group = int(current_app.config.get('SAP_COMPONENT_ITEMS_GROUP', 115))
     sap_item_uom = unit1_default_uom()
 
     seq = 10
@@ -1064,7 +1064,7 @@ def persist_bom_payload_block(
                             sap_item_code[:50],
                             resolved_item_name[:200],
                             base_fg_code=base_fg_for_item or None,
-                            item_group_code=100,
+                            item_group_code=sap_item_group,
                             sales_uom=req_uom_resolved,
                         )
                     except Exception as e:

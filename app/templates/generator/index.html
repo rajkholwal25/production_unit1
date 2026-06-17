@@ -55,7 +55,6 @@
       <div class="text-muted small text-uppercase fw-semibold mb-1">FG item code (ItemCode)</div>
       <div class="fg-code" id="fgcode"></div>
       <div class="text-muted small text-uppercase fw-semibold mb-1 mt-2">FG name (ItemName)</div>
-      <p class="text-muted small mb-1">Pattern <strong>name</strong> + thickness ({{ unit1_units.thickness|upper }}), not pattern code. Example: <span class="font-monospace">PET 12{{ unit1_units.thickness_suffix }} Colgate TR</span></p>
       <input type="text" class="form-control" id="fgname_input" maxlength="128" placeholder="PET 12{{ unit1_units.thickness_suffix }} Colgate TR" style="max-width: 520px;">
       <div class="form-text" id="fgname_hint"></div>
     </div>
@@ -71,11 +70,6 @@
         Process routing item codes (e.g. <span class="font-monospace">FG…-OUT-PRI</span>) are <strong>not</strong> created here.
         They are generated when you create a job and build the BOM in Manufacturing.
       </div>
-    </div>
-    <div class="col-12">
-      <h6 class="fw-semibold mb-1">SAP Item Master payload (FG only)</h6>
-      <p class="text-muted small mb-2" id="sap-preview-note"></p>
-      <pre id="sap-payloads" class="mb-0"></pre>
     </div>
   </div>
 </div>
@@ -233,11 +227,6 @@ async function generate(){
         ? ('Pattern: ' + d.pattern_name + (d.pattern_code ? ' (code ' + d.pattern_code + ' in ItemCode only)' : ''))
         : '';
     }
-    const sap = d.sap_item_payloads || {};
-    const uom = sap.unit_of_measure ? 'Unit: ' + sap.unit_of_measure + ' (kilograms). ' : '';
-    document.getElementById('sap-preview-note').innerText =
-      uom + (sap.uom_note || sap.api || 'POST /b1s/v1/Items for FG code below');
-    document.getElementById('sap-payloads').innerText = JSON.stringify(sap, null, 2);
     syncLastPreview(d, coating, thicknessVal);
     document.getElementById('preview').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (e) {

@@ -6,28 +6,33 @@ from .warehouse_mapping import WarehouseMappingService
 UOM_CODE_KGS = 'KGS'
 
 
-def sap_item_uom_fields(config):
+def sap_item_uom_fields(config, *, include_purchasing: bool = True):
     """
     Manual UoM (-1). SAP UI shows names via InventoryUOM / SalesUnit / PurchaseUnit (not SalUnitMsr).
+
+    FG items omit purchasing UoM — finished goods are not purchased.
     """
     kgs = (config.get('SAP_UOM_CODE') or UOM_CODE_KGS).strip().upper()
     pack_code = (config.get('SAP_PACK_UOM_CODE') or 'Role').strip()
     group = int(config.get('SAP_UOM_GROUP_ENTRY', -1))
     kgs_entry = int(config.get('SAP_UOM_KGS_ENTRY', 1))
-    return {
+    ium = [
+        {'UoMType': 'iutInventory', 'UoMEntry': kgs_entry},
+        {'UoMType': 'iutSales', 'UoMEntry': kgs_entry},
+    ]
+    out = {
         'UoMGroupEntry': group,
         'InventoryUoMEntry': -1 if group == -1 else kgs_entry,
         'InventoryUOM': kgs,
         'SalesUnit': kgs,
-        'PurchaseUnit': kgs,
         'SalesPackagingUnit': pack_code,
-        'PurchasePackagingUnit': pack_code,
-        'ItemUnitOfMeasurementCollection': [
-            {'UoMType': 'iutInventory', 'UoMEntry': kgs_entry},
-            {'UoMType': 'iutSales', 'UoMEntry': kgs_entry},
-            {'UoMType': 'iutPurchasing', 'UoMEntry': kgs_entry},
-        ],
+        'ItemUnitOfMeasurementCollection': ium,
     }
+    if include_purchasing:
+        out['PurchaseUnit'] = kgs
+        out['PurchasePackagingUnit'] = pack_code
+        ium.append({'UoMType': 'iutPurchasing', 'UoMEntry': kgs_entry})
+    return out
 
 
 def resolve_sap_chapter_id(config, client) -> int:
@@ -40,7 +45,8 @@ def resolve_sap_chapter_id(config, client) -> int:
     hsn_code = (config.get('SAP_HSN_CODE') or '3921.90.94').strip()
     if client and hsn_code:
         esc = str(hsn_code).replace("'", "''")
-        data = client.get(f"/b1s/v1/IndiaHsn?$filter=ChapterID eq '{esc}'&$top=1")
+        hsn_path = '/IndiaHsn' if type(client).__name__ == 'SAPClient' else '/b1s/v1/IndiaHsn'
+        data = client.get(f"{hsn_path}?$filter=ChapterID eq '{esc}'&$top=1")
         rows = (data or {}).get('value') or []
         if rows:
             return int(rows[0]['AbsEntry'])
@@ -74,7 +80,76 @@ def sap_fg_items_group(config) -> int:
 
 
 def sap_component_items_group(config) -> int:
-    return int(config.get('SAP_COMPONENT_ITEMS_GROUP', 107))
+    return int(config.get('SAP_COMPONENT_ITEMS_GROUP', 115))
+
+
+def sap_process_items_group(config) -> int:
+    """BOM routing / process output items (e.g. ``…-MET``, ``…-EMB``) — same as component group (115)."""
+    return sap_component_items_group(config)
+
+
+def is_process_routing_item_code(item_code: str, base_fg_code: str | None = None) -> bool:
+    """True for ``FG-…-EMB`` style codes; false for the FG base code itself."""
+    code = (item_code or '').strip().upper()
+    base = (base_fg_code or '').strip().upper()
+    if not code:
+        return False
+    if base and code == base:
+        return False
+    if base and code.startswith(base + '-'):
+        return True
+    return code.count('-') >= 4
+
+
+def _sap_row_value(row: dict, field: str):
+    if not row:
+        return None
+    if field in row and row[field] not in (None, ''):
+        return row[field]
+    alt = field[0].lower() + field[1:] if field else field
+    if alt in row and row[alt] not in (None, ''):
+        return row[alt]
+    return None
+
+
+def tax_and_pricing_from_fg_row(
+    config,
+    fg_item_row: dict | None,
+    *,
+    chapter_id: int | None = None,
+) -> dict:
+    """Copy only HSN / GST / pricing from the FG item row; fallback to ``.env``."""
+    out: dict = {'PricingUnit': int(config.get('SAP_PRICING_UNIT', -1))}
+    if fg_item_row:
+        chapter = _sap_row_value(fg_item_row, 'ChapterID')
+        if chapter is not None:
+            try:
+                out['ChapterID'] = int(chapter)
+            except (TypeError, ValueError):
+                pass
+        tax_rate = _sap_row_value(fg_item_row, 'U_TaxRate')
+        if tax_rate is not None:
+            try:
+                out['U_TaxRate'] = int(tax_rate)
+            except (TypeError, ValueError):
+                out['U_TaxRate'] = tax_rate
+        gst_cat = _sap_row_value(fg_item_row, 'GSTTaxCategory')
+        if gst_cat:
+            out['GSTTaxCategory'] = str(gst_cat)
+        gst_rel = _sap_row_value(fg_item_row, 'GSTRelevnt')
+        if gst_rel:
+            out['GSTRelevnt'] = str(gst_rel)
+        tax_type = _sap_row_value(fg_item_row, 'TaxType')
+        if tax_type:
+            out['TaxType'] = str(tax_type)
+    if 'ChapterID' not in out:
+        out.update(sap_item_tax_fields(config, chapter_id=chapter_id))
+    else:
+        out.setdefault('GSTRelevnt', 'tYES')
+        out.setdefault('TaxType', 'tt_Yes')
+        out.setdefault('GSTTaxCategory', config.get('SAP_GST_TAX_CATEGORY', 'gtc_Regular'))
+        out.setdefault('U_TaxRate', int(config.get('SAP_ITEM_TAX_RATE', 18)))
+    return out
 
 
 def sap_material_type_for_group(config, items_group_code: int) -> str:
@@ -84,6 +159,8 @@ def sap_material_type_for_group(config, items_group_code: int) -> str:
     """
     if int(items_group_code) == sap_fg_items_group(config):
         return config.get('SAP_MATERIAL_TYPE_FG', 'mt_FinishedGoods')
+    if int(items_group_code) == sap_process_items_group(config):
+        return config.get('SAP_MATERIAL_TYPE_COMPONENT', 'mt_RawMaterial')
     if int(items_group_code) == sap_component_items_group(config):
         return config.get('SAP_MATERIAL_TYPE_COMPONENT', 'mt_RawMaterial')
     return config.get('SAP_MATERIAL_TYPE_COMPONENT', 'mt_RawMaterial')
@@ -116,15 +193,127 @@ def sap_ui_material_type_label(material_type: str, config) -> str:
 
 def sap_item_master_fields(
     config, *, is_fg: bool = None, items_group_code: int = None, chapter_id: int = None,
+    include_purchasing: bool = None,
 ):
     if items_group_code is None:
         items_group_code = sap_fg_items_group(config) if is_fg else sap_component_items_group(config)
+    if include_purchasing is None:
+        include_purchasing = not bool(is_fg)
     material_type = sap_material_type_for_group(config, items_group_code)
     return {
         'MaterialType': material_type,
         'PricingUnit': int(config.get('SAP_PRICING_UNIT', -1)),
-        **sap_item_uom_fields(config),
+        **sap_item_uom_fields(config, include_purchasing=include_purchasing),
         **sap_item_tax_fields(config, chapter_id=chapter_id),
+    }
+
+
+def build_sap_item_create_payload(
+    config,
+    *,
+    item_code: str,
+    item_name: str,
+    items_group_code: int,
+    is_fg: bool = False,
+    chapter_id: int | None = None,
+    manufacturer: int = -1,
+    warehouse: str | None = None,
+) -> dict:
+    """POST /Items body for FG and BOM component rows (Unit 1 rules)."""
+    payload = {
+        'ItemCode': (item_code or '')[:50],
+        'ItemName': ((item_name or item_code) or '')[:100],
+        'ItemsGroupCode': int(items_group_code),
+        'InventoryItem': 'tYES',
+        'SalesItem': 'tYES' if is_fg else 'tNO',
+        'PurchaseItem': 'tNO',
+        'ProcurementMethod': 'bom_Make',
+        'PlanningSystem': 'bop_None',
+        'ManageBatchNumbers': 'tYES',
+        'ManageSerialNumbers': 'tNO',
+        'CostAccountingMethod': 'bis_FIFO',
+        'Manufacturer': manufacturer,
+        **sap_item_master_fields(
+            config,
+            is_fg=is_fg,
+            items_group_code=items_group_code,
+            chapter_id=chapter_id,
+        ),
+    }
+    if warehouse:
+        payload['ItemWarehouseInfoCollection'] = [{'WarehouseCode': warehouse}]
+    return payload
+
+
+def build_sap_process_component_payload(
+    config,
+    *,
+    item_code: str,
+    item_name: str,
+    chapter_id: int | None = None,
+    manufacturer: int = -1,
+    fg_item_row: dict | None = None,
+    warehouse: str | None = None,
+) -> dict:
+    """POST /Items for BOM process outputs (group 115). Tax/pricing copied from FG only."""
+    group = sap_process_items_group(config)
+    material_type = sap_material_type_for_group(config, group)
+    payload = {
+        'ItemCode': (item_code or '')[:50],
+        'ItemName': ((item_name or item_code) or '')[:100],
+        'ItemsGroupCode': group,
+        'MaterialType': material_type,
+        'InventoryItem': 'tYES',
+        'SalesItem': 'tNO',
+        'PurchaseItem': 'tNO',
+        'ProcurementMethod': 'bom_Make',
+        'PlanningSystem': 'bop_None',
+        'ManageBatchNumbers': 'tYES',
+        'ManageSerialNumbers': 'tNO',
+        'CostAccountingMethod': 'bis_FIFO',
+        'Manufacturer': manufacturer,
+        **sap_item_uom_fields(config, include_purchasing=True),
+        **tax_and_pricing_from_fg_row(config, fg_item_row, chapter_id=chapter_id),
+    }
+    if warehouse:
+        payload['ItemWarehouseInfoCollection'] = [{'WarehouseCode': warehouse}]
+    return payload
+
+
+def sap_process_component_sync_patch_fields(
+    config,
+    *,
+    chapter_id: int | None = None,
+    fg_item_row: dict | None = None,
+) -> dict:
+    """PATCH existing process routing items — group 115 + FG tax/pricing only."""
+    group = sap_process_items_group(config)
+    return {
+        'ItemsGroupCode': group,
+        'MaterialType': sap_material_type_for_group(config, group),
+        'SalesItem': 'tNO',
+        'PurchaseItem': 'tNO',
+        'PlanningSystem': 'bop_None',
+        'CostAccountingMethod': 'bis_FIFO',
+        **tax_and_pricing_from_fg_row(config, fg_item_row, chapter_id=chapter_id),
+    }
+
+
+def sap_item_sync_patch_fields(
+    config, *, items_group_code: int, is_fg: bool = False, chapter_id: int | None = None,
+) -> dict:
+    """PATCH fields applied when an item already exists in SAP."""
+    return {
+        'ItemsGroupCode': int(items_group_code),
+        'PurchaseItem': 'tNO',
+        'PlanningSystem': 'bop_None',
+        'CostAccountingMethod': 'bis_FIFO',
+        **sap_item_master_fields(
+            config,
+            is_fg=is_fg,
+            items_group_code=items_group_code,
+            chapter_id=chapter_id,
+        ),
     }
 
 
@@ -172,7 +361,7 @@ class SapPushService:
         fg_name = resolve_fg_display_name(generate_payload) or generate_payload.get('fg_name') or f'{material} {th_label} {coating} FG'.strip()
 
         fg_group = int(config.get('SAP_FG_ITEMS_GROUP', 100))
-        comp_group = int(config.get('SAP_COMPONENT_ITEMS_GROUP', 107))
+        comp_group = int(config.get('SAP_COMPONENT_ITEMS_GROUP', 115))
         chapter_id = resolve_sap_chapter_id(config, None)
         if config.get('SAP_BASE_URL'):
             try:
@@ -188,20 +377,15 @@ class SapPushService:
                 pass
 
         def build(item_code, item_name, group, sales, warehouse):
-            return {
-                'ItemCode': item_code,
-                'ItemName': (item_name or item_code)[:100],
-                'ItemsGroupCode': group,
-                'InventoryItem': 'tYES',
-                'SalesItem': 'tYES' if sales else 'tNO',
-                'PurchaseItem': 'tNO',
-                'ProcurementMethod': 'bom_Make',
-                'PlanningSystem': 'bop_MRP',
-                'ManageBatchNumbers': 'tYES',
-                'ManageSerialNumbers': 'tNO',
-                **sap_item_master_fields(config, items_group_code=group, chapter_id=chapter_id),
-                'ItemWarehouseInfoCollection': [{'WarehouseCode': warehouse}],
-            }
+            return build_sap_item_create_payload(
+                config,
+                item_code=item_code,
+                item_name=item_name,
+                items_group_code=group,
+                is_fg=bool(sales),
+                chapter_id=chapter_id,
+                warehouse=warehouse,
+            )
 
         items = []
         fg_mt = sap_material_type_for_group(config, fg_group)
@@ -222,20 +406,21 @@ class SapPushService:
         })
         for pi in generate_payload.get('process_items', []):
             proc = pi.split('-')[-1] if '-' in pi else ''
-            comp_mt = sap_material_type_for_group(config, comp_group)
+            proc_group = sap_process_items_group(config)
+            comp_mt = sap_material_type_for_group(config, proc_group)
             items.append({
-                'role': f'Component ({proc})',
+                'role': f'Process ({proc})',
                 'item_code': pi,
-                'items_group_code': comp_group,
+                'items_group_code': proc_group,
                 'material_type': comp_mt,
                 'material_type_label': sap_material_type_label(comp_mt),
                 'endpoint': 'POST /b1s/v1/Items',
-                'payload': build(
-                    pi,
-                    unit1_process_item_description(pi),
-                    comp_group,
-                    False,
-                    WarehouseMappingService.for_process(proc),
+                'payload': build_sap_process_component_payload(
+                    config,
+                    item_code=pi,
+                    item_name=unit1_process_item_description(pi),
+                    chapter_id=chapter_id,
+                    warehouse=WarehouseMappingService.for_process(proc),
                 ),
             })
         uom_meta = sap_uom_preview_meta(config, chapter_id=chapter_id)
@@ -268,7 +453,7 @@ class SapPushService:
             retries=int(config.get('SAP_RETRY', 3)),
         )
         self.fg_group = int(config.get('SAP_FG_ITEMS_GROUP', 100))
-        self.component_group = int(config.get('SAP_COMPONENT_ITEMS_GROUP', 107))
+        self.component_group = int(config.get('SAP_COMPONENT_ITEMS_GROUP', 115))
         self.chapter_id = resolve_sap_chapter_id(config, self.client)
 
     def _item_exists(self, item_code):
@@ -286,38 +471,56 @@ class SapPushService:
         sales_item,
         warehouse,
     ):
-        return {
-            'ItemCode': item_code,
-            'ItemName': item_name[:100] if item_name else item_code,
-            'ItemsGroupCode': items_group_code,
-            'InventoryItem': 'tYES',
-            'SalesItem': 'tYES' if sales_item else 'tNO',
-            'PurchaseItem': 'tNO',
-            'ProcurementMethod': 'bom_Make',
-            'PlanningSystem': 'bop_MRP',
-            'ManageBatchNumbers': 'tYES',
-            'ManageSerialNumbers': 'tNO',
-            **sap_item_master_fields(
-                self.config, items_group_code=items_group_code, chapter_id=self.chapter_id,
-            ),
-            'ItemWarehouseInfoCollection': [{'WarehouseCode': warehouse}],
-        }
+        return build_sap_item_create_payload(
+            self.config,
+            item_code=item_code,
+            item_name=item_name,
+            items_group_code=items_group_code,
+            is_fg=bool(sales_item),
+            chapter_id=self.chapter_id,
+            warehouse=warehouse,
+        )
 
-    def _sync_fields(self, items_group_code: int):
-        """Item group + matching material type + UoM/tax (fixes swapped General tab values)."""
-        return {
-            'ItemsGroupCode': items_group_code,
-            **sap_item_master_fields(
-                self.config, items_group_code=items_group_code, chapter_id=self.chapter_id,
-            ),
-        }
+    def _sync_fields(self, items_group_code: int, *, is_fg: bool = False):
+        """Item group + matching material type + UoM/tax/planning/valuation."""
+        return sap_item_sync_patch_fields(
+            self.config,
+            items_group_code=items_group_code,
+            is_fg=is_fg,
+            chapter_id=self.chapter_id,
+        )
 
     def _items_group_for_role(self, is_fg: bool) -> int:
         return self.fg_group if is_fg else self.component_group
 
-    def push_item(self, item_code, item_name, *, is_fg=False, warehouse=None):
-        items_group_code = self._items_group_for_role(is_fg)
-        sync = self._sync_fields(items_group_code)
+    def _fetch_fg_row(self, base_fg_code: str | None) -> dict | None:
+        code = (base_fg_code or '').strip()
+        if not code:
+            return None
+        try:
+            return self.client.get(self.client.item_path(code))
+        except Exception:
+            return None
+
+    def push_item(self, item_code, item_name, *, is_fg=False, warehouse=None, base_fg_code=None):
+        is_process = (
+            not is_fg
+            and is_process_routing_item_code(item_code, base_fg_code)
+        )
+        items_group_code = (
+            self.fg_group
+            if is_fg
+            else (sap_process_items_group(self.config) if is_process else self.component_group)
+        )
+        sync = (
+            sap_process_component_sync_patch_fields(
+                self.config,
+                chapter_id=self.chapter_id,
+                fg_item_row=self._fetch_fg_row(base_fg_code),
+            )
+            if is_process
+            else self._sync_fields(items_group_code, is_fg=is_fg)
+        )
         display_name = (item_name or '').strip()[:100]
         if self._item_exists(item_code):
             patch_body = dict(sync)
@@ -345,6 +548,17 @@ class SapPushService:
                 item_name,
                 self.fg_group,
                 sales_item=True,
+                warehouse=wh,
+            )
+        elif is_process:
+            proc = item_code.split('-')[-1] if '-' in item_code else ''
+            wh = warehouse or WarehouseMappingService.for_process(proc)
+            payload = build_sap_process_component_payload(
+                self.config,
+                item_code=item_code,
+                item_name=item_name,
+                chapter_id=self.chapter_id,
+                fg_item_row=self._fetch_fg_row(base_fg_code),
                 warehouse=wh,
             )
         else:
@@ -398,7 +612,10 @@ class SapPushService:
             proc = pi.split('-')[-1] if '-' in pi else ''
             comp_name = payload.get('item_names', {}).get(pi) or unit1_process_item_description(pi)
             comp_result = self.push_item(
-                pi, comp_name, is_fg=resolve_is_fg(pi, fg_code, process_items),
+                pi,
+                comp_name,
+                is_fg=resolve_is_fg(pi, fg_code, process_items),
+                base_fg_code=fg_code,
             )
             results.append({'type': 'component', 'item': pi, **comp_result})
 
