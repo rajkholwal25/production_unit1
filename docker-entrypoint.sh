@@ -29,5 +29,5 @@ fi
 exec gunicorn \
   --bind "0.0.0.0:${PORT:-5005}" \
   --workers "${GUNICORN_WORKERS:-2}" \
-  --timeout "${GUNICORN_TIMEOUT:-120}" \
+  --timeout "${GUNICORN_TIMEOUT:-300}" \
   wsgi:app

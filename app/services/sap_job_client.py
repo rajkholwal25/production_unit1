@@ -1383,33 +1383,84 @@ class SAPClient:
     def fetch_items(self, item_type_filter: str = None) -> list:
         """GET items from SAP Item Master (OITM via Service Layer ``/Items``).
 
-        Only **active** items are returned (``Valid eq 'tYES'``) so the local mirror
+        Only **active** items are returned (``Valid`` = ``tYES``) so the local mirror
         matches usable OITM rows for BOM / raw-material pickers.
 
-        item_type_filter: 'it_FixedAssets' | 'it_Items' | etc.
+        Tries several ``$select`` / ``$filter`` combinations — live SAP tenants often
+        reject ``DefaultWarehouse`` or ``Valid`` in OData filters.
         """
+        strategies: list[dict] = [
+            {
+                'select': 'ItemCode,ItemName,ItemType,SalesUnit,ItemsGroupCode,Valid,DefaultWarehouse',
+                'filter_active': True,
+            },
+            {
+                'select': 'ItemCode,ItemName,ItemType,SalesUnit,ItemsGroupCode,Valid',
+                'filter_active': True,
+            },
+            {
+                'select': 'ItemCode,ItemName,ItemType,SalesUnit,ItemsGroupCode,Valid,DefaultWarehouse',
+                'filter_active': False,
+            },
+            {
+                'select': 'ItemCode,ItemName,SalesUnit,ItemsGroupCode,Valid',
+                'filter_active': False,
+            },
+        ]
+        last_err: Optional[SAPClientError] = None
+        for strat in strategies:
+            try:
+                rows = self._fetch_items_paged(
+                    select=strat['select'],
+                    filter_active=bool(strat['filter_active']),
+                    item_type_filter=item_type_filter,
+                )
+                if rows or strat is strategies[-1]:
+                    return rows
+            except SAPClientError as e:
+                last_err = e
+                _log.warning(
+                    'fetch_items strategy failed (select=%s filter_active=%s): %s',
+                    strat['select'],
+                    strat['filter_active'],
+                    str(e)[:200],
+                )
+        if last_err:
+            raise last_err
+        return []
+
+    def _fetch_items_paged(
+        self,
+        *,
+        select: str,
+        filter_active: bool,
+        item_type_filter: str = None,
+    ) -> list:
         out: list = []
         skip = 0
         page = 500
-        select = 'ItemCode,ItemName,ItemType,SalesUnit,ItemsGroupCode,Valid,DefaultWarehouse'
         active_f = "Valid eq 'tYES'"
         while True:
-            params = {
+            params: dict = {
                 '$select': select,
                 '$top': page,
                 '$skip': skip,
                 '$orderby': 'ItemCode',
             }
+            filters: list[str] = []
             if item_type_filter:
-                params['$filter'] = f"(ItemType eq '{item_type_filter}') and ({active_f})"
-            else:
-                params['$filter'] = active_f
+                filters.append(f"ItemType eq '{item_type_filter}'")
+            if filter_active:
+                filters.append(active_f)
+            if filters:
+                params['$filter'] = ' and '.join(f'({f})' for f in filters)
             data = self.get('/Items', params=params)
             batch = data.get('value') or []
             if not batch:
                 break
+            if filter_active:
+                batch = [r for r in batch if self._item_is_active_row(r)]
             out.extend(batch)
-            # SAP SL often ignores $top and returns ~20 rows; always advance by actual batch size.
             skip += len(batch)
             if skip > 500000:
                 break

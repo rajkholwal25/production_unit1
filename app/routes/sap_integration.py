@@ -105,6 +105,11 @@ def sync_items():
         count = sync_items_from_sap()
         flash(f'Successfully synced {count} items from SAP into the mirror.', 'success')
     except Exception as e:
-        flash(f'Error syncing items: {str(e)}', 'danger')
+        db.session.rollback()
+        current_app.logger.exception('SAP item sync failed')
+        msg = str(e).strip() or e.__class__.__name__
+        if len(msg) > 500:
+            msg = msg[:500] + '…'
+        flash(f'Error syncing items: {msg}', 'danger')
 
     return redirect(url_for('sap.index', _anchor='sap-sync'))

@@ -90,40 +90,50 @@ def sync_items_from_sap() -> int:
 
     Only **active** items (``Valid`` = ``tYES``) are pulled from SAP and stored.
     """
+    from flask import current_app
+
     client = SAPClient()
     try:
         rows = client.fetch_items()
     finally:
         client.logout()
 
+    batch_size = int(current_app.config.get('SAP_ITEM_SYNC_BATCH_SIZE', 200) or 200)
     now = datetime.utcnow()
-    SapItemMirror.query.delete()
-    count = 0
-    for item in rows:
-        if not SAPClient._item_is_active_row(item):
-            continue
-        code = (item.get('ItemCode') or '').strip()
-        if not code:
-            continue
-        wh = (item.get('DefaultWarehouse') or '').strip()[:20] or None
-        db.session.add(
-            SapItemMirror(
-                item_code=code[:50],
-                item_name=(item.get('ItemName') or '')[:200] or None,
-                item_type=_classify_item_type(item),
-                uom=(item.get('SalesUnit') or '')[:10] or None,
-                default_warehouse=wh,
-                synced_at=now,
+    try:
+        SapItemMirror.query.delete()
+        db.session.flush()
+        count = 0
+        for item in rows:
+            if not SAPClient._item_is_active_row(item):
+                continue
+            code = (item.get('ItemCode') or '').strip()
+            if not code:
+                continue
+            wh = (item.get('DefaultWarehouse') or '').strip()[:20] or None
+            db.session.add(
+                SapItemMirror(
+                    item_code=code[:50],
+                    item_name=(item.get('ItemName') or '')[:200] or None,
+                    item_type=_classify_item_type(item),
+                    uom=(item.get('SalesUnit') or '')[:10] or None,
+                    default_warehouse=wh,
+                    synced_at=now,
+                )
             )
-        )
-        count += 1
+            count += 1
+            if batch_size > 0 and count % batch_size == 0:
+                db.session.flush()
 
-    st = _sync_state()
-    st.last_item_sync_at = now
-    st.item_row_count = count
-    st.last_error = None
-    db.session.commit()
-    return count
+        st = _sync_state()
+        st.last_item_sync_at = now
+        st.item_row_count = count
+        st.last_error = None
+        db.session.commit()
+        return count
+    except Exception:
+        db.session.rollback()
+        raise
 
 
 def sync_customers_full_and_new_customer_orders() -> dict:

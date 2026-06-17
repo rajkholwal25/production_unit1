@@ -12,6 +12,7 @@ def ensure_database_tables(app):
         with app.app_context():
             import app.models as _models  # noqa: F401
             from app.models import job_card, job_card_items  # noqa: F401
+            from sqlalchemy import inspect, text
 
             insp = inspect(db.engine)
             existing = set(insp.get_table_names())
@@ -28,6 +29,21 @@ def ensure_database_tables(app):
                 )
             else:
                 app.logger.info('Database tables verified (all ORM tables present)')
+
+            # Partial migrations: add columns that older DBs may lack.
+            if 'sap_item_mirror' in existing or 'sap_item_mirror' in {t.name for t in missing}:
+                insp = inspect(db.engine)
+                if 'sap_item_mirror' in insp.get_table_names():
+                    cols = {c['name'] for c in insp.get_columns('sap_item_mirror')}
+                    if 'default_warehouse' not in cols:
+                        with db.engine.begin() as conn:
+                            conn.execute(
+                                text(
+                                    'ALTER TABLE sap_item_mirror '
+                                    'ADD COLUMN default_warehouse VARCHAR(20) NULL'
+                                )
+                            )
+                        app.logger.info('Added sap_item_mirror.default_warehouse column')
     except Exception:
         app.logger.exception('ensure_database_tables failed')
 
