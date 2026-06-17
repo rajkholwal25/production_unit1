@@ -1,0 +1,323 @@
+{% extends 'layouts/base.html' %}
+{% block content %}
+<div class="page-header">
+  <h1 class="page-title">FG Generator</h1>
+  <p class="page-subtitle">Generate <strong>finished-goods (FG) item codes</strong> only, save to Item Master, and push to SAP. Embossing, Metallisation, and Slitting item codes are created automatically when you create a job card and BOM.</p>
+</div>
+
+<div class="panel">
+  <div class="panel-header">FG configuration</div>
+  <div class="panel-body">
+    <form id="genForm" class="vstack gap-3" style="max-width: 480px;" onsubmit="return false;">
+      {% if csrf_token is defined %}
+      <input type="hidden" name="csrf_token" id="genFormCsrf" value="{{ csrf_token() }}">
+      {% endif %}
+      <div>
+        <label class="form-label" for="material_type">Material type</label>
+        <select id="material_type" class="form-select">
+          <option value="">Select material</option>
+          {% for m in materials %}
+          <option value="{{ m.code }}">{{ m.code }} — {{ m.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label class="form-label" for="thickness">Thickness ({{ unit1_units.thickness }})</label>
+        <input id="thickness" type="number" class="form-control" value="12" min="0" step="any" inputmode="decimal" data-thickness-mic required>
+      </div>
+      <div class="position-relative">
+        <label class="form-label" for="pattern_input">Pattern</label>
+        <input id="pattern_input" class="form-control" placeholder="Type name or code">
+        <input type="hidden" id="pattern_id" name="pattern_id">
+        <ul id="pattern_suggestions" class="list-group position-absolute w-100" style="z-index:1050; display:none; max-height:200px; overflow:auto; top:100%;"></ul>
+      </div>
+      <div>
+        <label class="form-label" for="coating">Coating</label>
+        <select id="coating" class="form-select">
+          <option value="">Select coating</option>
+          {% for c in coatings %}
+          <option value="{{ c.code }}">{{ c.code }} — {{ c.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <button type="button" class="btn btn-primary" onclick="generate()">
+          <i class="bi bi-lightning-charge me-1"></i> Generate FG code
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="preview" class="preview-panel" style="display:none;">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+    <div>
+      <div class="text-muted small text-uppercase fw-semibold mb-1">FG item code (ItemCode)</div>
+      <div class="fg-code" id="fgcode"></div>
+      <div class="text-muted small text-uppercase fw-semibold mb-1 mt-2">FG name (ItemName)</div>
+      <p class="text-muted small mb-1">Pattern <strong>name</strong> + thickness ({{ unit1_units.thickness|upper }}), not pattern code. Example: <span class="font-monospace">PET 12{{ unit1_units.thickness_suffix }} Colgate TR</span></p>
+      <input type="text" class="form-control" id="fgname_input" maxlength="128" placeholder="PET 12{{ unit1_units.thickness_suffix }} Colgate TR" style="max-width: 520px;">
+      <div class="form-text" id="fgname_hint"></div>
+    </div>
+    <div class="d-flex gap-2 flex-wrap">
+      <button type="button" class="btn btn-success" onclick="saveLocal()"><i class="bi bi-save me-1"></i> Save locally</button>
+      <button type="button" class="btn btn-warning" onclick="pushSAP()"><i class="bi bi-cloud-upload me-1"></i> Push FG to SAP</button>
+    </div>
+  </div>
+  <div class="row g-3">
+    <div class="col-12">
+      <div class="alert alert-info small mb-0">
+        <i class="bi bi-info-circle me-1"></i>
+        Process routing item codes (e.g. <span class="font-monospace">FG…-OUT-PRI</span>) are <strong>not</strong> created here.
+        They are generated when you create a job and build the BOM in Manufacturing.
+      </div>
+    </div>
+    <div class="col-12">
+      <h6 class="fw-semibold mb-1">SAP Item Master payload (FG only)</h6>
+      <p class="text-muted small mb-2" id="sap-preview-note"></p>
+      <pre id="sap-payloads" class="mb-0"></pre>
+    </div>
+  </div>
+</div>
+
+<script>
+function debounce(fn, wait){
+  let t;
+  return function(...args){ clearTimeout(t); t = setTimeout(()=>fn.apply(this,args), wait); }
+}
+
+async function fetchSuggest(q){
+  q = q || '';
+  try{
+    const res = await fetch('/patterns/search?q='+encodeURIComponent(q));
+    const data = await res.json();
+    renderSuggestions(data.results || []);
+  }catch(e){ hideSuggestions(); }
+}
+
+function renderSuggestions(items){
+  const ul = document.getElementById('pattern_suggestions'); ul.innerHTML='';
+  if(!items.length){ hideSuggestions(); return; }
+  items.forEach(it=>{
+    const li = document.createElement('li');
+    li.className='list-group-item list-group-item-action';
+    li.textContent = `${it.pattern_name} (${it.pattern_code})`;
+    li.onclick = ()=> selectSuggestion(it.id, it.pattern_name, it.pattern_code);
+    ul.appendChild(li);
+  });
+  ul.style.display='block';
+}
+
+function hideSuggestions(){ document.getElementById('pattern_suggestions').style.display='none'; }
+function selectSuggestion(id, name, code){
+  document.getElementById('pattern_input').value = name;
+  document.getElementById('pattern_id').value = id;
+  hideSuggestions();
+}
+
+function postHeaders(){
+  const h = { 'Accept': 'application/json' };
+  if (typeof csrfHeaders === 'function') {
+    const c = csrfHeaders();
+    if (c['X-CSRFToken']) h['X-CSRFToken'] = c['X-CSRFToken'];
+  }
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  if (meta && meta.getAttribute('content')) h['X-CSRFToken'] = meta.getAttribute('content');
+  const hid = document.getElementById('genFormCsrf');
+  if (hid && hid.value) h['X-CSRFToken'] = hid.value;
+  return h;
+}
+
+function defaultFgNamePreview(){
+  const mat = (document.getElementById('material_type').value || '').trim().toUpperCase();
+  const thEl = document.getElementById('thickness');
+  const th = typeof normalizeThicknessMicInput === 'function' ? normalizeThicknessMicInput(thEl) : parseFloat(thEl.value, 10);
+  const coat = (document.getElementById('coating').value || '').trim().toUpperCase();
+  const patInput = document.getElementById('pattern_input');
+  const patName = (patInput && patInput.value || '').trim();
+  if (!mat || Number.isNaN(th) || th < 0 || !patName || !coat) return '';
+  const thLabel = (th === Math.floor(th)) ? String(Math.floor(th)) : String(th);
+  return (mat + ' ' + thLabel + unit1FgThicknessSuffix() + ' ' + patName + ' ' + coat).trim();
+}
+
+async function createOrSelectPattern(name){
+  name = name.trim(); if(!name) return null;
+  try{
+    const res = await fetch('/patterns/search?q='+encodeURIComponent(name));
+    const data = await res.json();
+    const exact = (data.results||[]).find(r => (r.pattern_code && String(r.pattern_code) === name) || (r.pattern_name && r.pattern_name.toLowerCase() === name.toLowerCase()));
+    if(exact){ selectSuggestion(exact.id, exact.pattern_name, exact.pattern_code); return exact; }
+    const post = await fetch('/patterns/ajax_create', {
+      method:'POST',
+      headers: typeof csrfHeaders === 'function' ? csrfHeaders({'Content-Type':'application/json'}) : {'Content-Type':'application/json'},
+      body: JSON.stringify({pattern_name: name})
+    });
+    const body = await post.json();
+    if(post.status===201 || post.status===200){ selectSuggestion(body.id, body.pattern_name, body.pattern_code); return body; }
+  }catch(e){ console.error(e); }
+  return null;
+}
+
+const input = document.getElementById('pattern_input');
+input.addEventListener('input', debounce(function(){ document.getElementById('pattern_id').value=''; fetchSuggest(this.value); }, 250));
+input.addEventListener('keydown', function(e){ if(e.key==='Enter'){ e.preventDefault(); createOrSelectPattern(this.value); } if(e.key==='Escape'){ hideSuggestions(); } });
+input.addEventListener('focus', function(){ fetchSuggest(this.value); });
+
+const thicknessInput = document.getElementById('thickness');
+if (thicknessInput) {
+  thicknessInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (typeof normalizeThicknessMicInput === 'function') normalizeThicknessMicInput(thicknessInput);
+    }
+  });
+}
+
+async function ensurePatternSelected(){
+  const pid = document.getElementById('pattern_id').value;
+  if (pid) return true;
+  const raw = (document.getElementById('pattern_input').value || '').trim();
+  if (!raw) {
+    showAlert('Select a pattern from the list or type a name and press Enter', 'warning');
+    return false;
+  }
+  const created = await createOrSelectPattern(raw);
+  return !!created;
+}
+
+async function generate(){
+  const coating = document.getElementById('coating').value;
+  const thInput = document.getElementById('thickness');
+  const thicknessVal = typeof normalizeThicknessMicInput === 'function'
+    ? normalizeThicknessMicInput(thInput)
+    : parseFloat(thInput.value, 10);
+  if (!document.getElementById('material_type').value || !coating) {
+    showAlert('Please select material and coating', 'warning');
+    return;
+  }
+  if (Number.isNaN(thicknessVal) || thicknessVal < 0) {
+    showAlert('Thickness must be a valid number (0 or greater)', 'warning');
+    return;
+  }
+  if (!(await ensurePatternSelected())) return;
+
+  const fgNameInput = document.getElementById('fgname_input');
+  const fgNameHint = (fgNameInput && fgNameInput.value || '').trim();
+
+  const payload = new URLSearchParams();
+  payload.append('material_type', document.getElementById('material_type').value);
+  payload.append('thickness', thInput.value);
+  payload.append('pattern_id', document.getElementById('pattern_id').value);
+  payload.append('pattern_input', document.getElementById('pattern_input').value);
+  payload.append('coating', coating);
+  if (fgNameHint) payload.append('fg_name', fgNameHint);
+
+  try {
+    const r = await fetch('/item-generator/generate', {
+      method: 'POST',
+      headers: postHeaders(),
+      body: payload
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.error) {
+      showAlert(d.error || ('Generate failed (' + r.status + ')'), 'danger');
+      return;
+    }
+    document.getElementById('preview').style.display = 'block';
+    document.getElementById('fgcode').innerText = d.fg_code;
+    const nameVal = d.fg_name || d.fg_name_default || d.fg_code;
+    if (fgNameInput) fgNameInput.value = nameVal;
+    const hintEl = document.getElementById('fgname_hint');
+    if (hintEl) {
+      hintEl.textContent = d.pattern_name
+        ? ('Pattern: ' + d.pattern_name + (d.pattern_code ? ' (code ' + d.pattern_code + ' in ItemCode only)' : ''))
+        : '';
+    }
+    const sap = d.sap_item_payloads || {};
+    const uom = sap.unit_of_measure ? 'Unit: ' + sap.unit_of_measure + ' (kilograms). ' : '';
+    document.getElementById('sap-preview-note').innerText =
+      uom + (sap.uom_note || sap.api || 'POST /b1s/v1/Items for FG code below');
+    document.getElementById('sap-payloads').innerText = JSON.stringify(sap, null, 2);
+    syncLastPreview(d, coating, thicknessVal);
+    document.getElementById('preview').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (e) {
+    console.error(e);
+    const msg = (e && e.message) ? e.message : 'Request failed';
+    showAlert('Generate failed: ' + msg, 'danger');
+  }
+}
+
+function syncLastPreview(d, coating, thicknessVal){
+  const fgNameInput = document.getElementById('fgname_input');
+  const th = thicknessVal != null && !Number.isNaN(thicknessVal)
+    ? thicknessVal
+    : parseFloat(document.getElementById('thickness').value, 10);
+  window._lastPreview = {
+    fg_code: d.fg_code,
+    fg_name: (fgNameInput && fgNameInput.value.trim()) || d.fg_name || d.fg_code,
+    prefer_fg_name: true,
+    process_items: [],
+    bom_chain: [],
+    material_type: document.getElementById('material_type').value,
+    thickness: th,
+    coating: coating,
+    pattern_id: document.getElementById('pattern_id').value,
+    pattern_name: d.pattern_name || document.getElementById('pattern_input').value,
+  };
+}
+
+document.getElementById('fgname_input') && document.getElementById('fgname_input').addEventListener('input', function(){
+  if (window._lastPreview) window._lastPreview.fg_name = this.value.trim();
+});
+
+function saveLocal(){
+  if (!window._lastPreview){ showAlert('Generate FG code first','warning'); return; }
+  const fgNameInput = document.getElementById('fgname_input');
+  if (fgNameInput) window._lastPreview.fg_name = fgNameInput.value.trim() || window._lastPreview.fg_name;
+  window._lastPreview.prefer_fg_name = true;
+  const headers = typeof csrfHeaders === 'function'
+    ? csrfHeaders({'Content-Type':'application/json'})
+    : {'Content-Type':'application/json'};
+  fetch('/item-generator/save',{method:'POST',headers:headers,body:JSON.stringify(window._lastPreview)})
+    .then(r=>r.json())
+    .then(d=>{
+      if(d && (d.success || d.id || d.status === 'saved')) {
+        showAlert(d.message || 'FG code saved successfully', 'success');
+      }
+      else showAlert('Save completed', 'success');
+    }).catch(()=> showAlert('Save failed','danger'));
+}
+
+function pushSAP(){
+  if(!window._lastPreview){ showAlert('Generate FG code first','warning'); return; }
+  const fgNameInput = document.getElementById('fgname_input');
+  if (fgNameInput) window._lastPreview.fg_name = fgNameInput.value.trim() || window._lastPreview.fg_name;
+  window._lastPreview.prefer_fg_name = true;
+  const headers = typeof csrfHeaders === 'function'
+    ? csrfHeaders({'Content-Type':'application/json'})
+    : {'Content-Type':'application/json'};
+  fetch('/item-generator/push',{method:'POST',headers:headers,body:JSON.stringify(window._lastPreview)})
+    .then(r=>r.json().then(d=>({ok:r.ok, d})))
+    .then(({ok, d})=>{
+      if(ok && d.status==='ok'){
+        const s = d.log?.summary;
+        const msg = s
+          ? `SAP: ${s.created} created, ${s.updated || 0} updated (UoM synced), ${s.skipped} skipped`
+          : 'FG pushed to SAP Item Master';
+        showAlert(msg,'success');
+      } else {
+        showAlert(d.error || 'Push failed','danger');
+      }
+    }).catch(()=> showAlert('Push failed — check SAP URL in .env','danger'));
+}
+
+function showAlert(message, type){
+  const div = document.createElement('div');
+  div.className = `alert alert-${type} position-fixed shadow`;
+  div.style.cssText = 'top:1rem;right:1rem;z-index:9999;max-width:360px;';
+  div.textContent = message;
+  document.body.appendChild(div);
+  setTimeout(()=> div.remove(), 4000);
+}
+</script>
+{% endblock %}

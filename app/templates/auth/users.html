@@ -1,0 +1,75 @@
+{% extends 'layouts/base.html' %}
+{% block content %}
+<div class="page-header">
+  <h1 class="page-title">Users</h1>
+  <p class="page-subtitle">Create accounts and manage access roles.</p>
+</div>
+
+<div class="row g-3">
+  <div class="col-lg-5">
+    <div class="panel h-100">
+      <div class="panel-header">Create user</div>
+      <div class="panel-body">
+        <form method="post" class="vstack gap-3">
+          <div>
+            <label class="form-label">Email</label>
+            <input name="email" type="email" class="form-control" placeholder="user@company.com">
+          </div>
+          <div>
+            <label class="form-label">Password</label>
+            <input name="password" type="password" class="form-control" placeholder="Temporary password">
+          </div>
+          <div>
+            <label class="form-label">Role</label>
+            <select name="role" class="form-select">
+              <option value="viewer">Viewer</option>
+              <option value="planner">Planner</option>
+              <option value="manager">Manager</option>
+            </select>
+          </div>
+          <button type="submit" class="btn btn-primary"><i class="bi bi-person-plus me-1"></i> Create user</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-7">
+    <div class="panel h-100">
+      <div class="panel-header">Team members</div>
+      <div class="panel-body p-0">
+        <div class="table-responsive">
+          <table class="table table-modern table-hover mb-0">
+            <thead><tr><th>Email</th><th>Role</th><th class="text-end">Actions</th></tr></thead>
+            <tbody>
+              {% for u in users %}
+              <tr>
+                <td>{{ u.email }}</td>
+                <td>
+                  {% if u.role == 'manager' %}
+                    <span class="badge badge-role bg-danger">{{ u.role }}</span>
+                  {% elif u.role == 'planner' %}
+                    <span class="badge badge-role bg-warning text-dark">{{ u.role }}</span>
+                  {% else %}
+                    <span class="badge badge-role bg-secondary">{{ u.role }}</span>
+                  {% endif %}
+                </td>
+                <td class="text-end">
+                  {% if session.get('user_id') != u.id %}
+                  <form method="post" action="{{ url_for('auth.delete_user', uid=u.id) }}" class="d-inline">
+                    <button type="submit" class="btn btn-sm btn-outline-danger" onclick="return confirm('Delete this user?')">
+                      <i class="bi bi-trash"></i>
+                    </button>
+                  </form>
+                  {% else %}
+                  <span class="text-muted small">You</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

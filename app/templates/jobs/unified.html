@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% set _list_ep = list_endpoint|default('jobs.list_jobs') %}
+{% set _is_mfg = (_list_ep == 'mfg_dashboard.index') %}
+{% set _statuses = status_choices|default(['open', 'staged', 'released', 'closed', 'cancelled']) %}
+{% set _fg_map = primary_fg_by_job|default({}) %}
+{% block title %}{{ page_title|default('Jobs') }}{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <h2 class="mb-0 fw-semibold"><i class="bi bi-briefcase me-2"></i>{{ page_title|default('Jobs') }}</h2>
+  <div class="d-flex flex-wrap gap-2 align-items-center">
+    {% if current_user.is_admin or current_user.can_edit_job_card() %}
+    <a href="{{ url_for('jobs.new_job') }}" class="btn btn-primary{% if list_endpoint != 'mfg_dashboard.index' %} btn-sm{% endif %}">
+      <i class="bi bi-plus-lg me-1"></i>New Job
+    </a>
+    {% endif %}
+  </div>
+</div>
+  <div class="card border-0 shadow-sm mb-3">
+    <div class="card-body py-2">
+      <form method="GET" class="row g-2 align-items-end">
+        <div class="col-sm-4 col-md-3">
+          <label class="form-label small mb-1">Customer</label>
+          <input type="text" name="customer" class="form-control form-control-sm"
+                 value="{{ customer_filter }}" placeholder="Search customer…">
+        </div>
+        <div class="col-sm-3 col-md-2">
+          <label class="form-label small mb-1">Status</label>
+          <select name="status" class="form-select form-select-sm">
+            <option value="">All statuses</option>
+            {% for s in _statuses %}
+            <option value="{{ s }}" {% if s == status_filter %}selected{% endif %}>
+              {{ s.replace('_', ' ') | title }}
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+        {% if not _is_mfg %}
+        <div class="col-sm-3 col-md-2">
+          <label class="form-label small mb-1">Priority</label>
+          <select name="priority" class="form-select form-select-sm">
+            <option value="">All priorities</option>
+            {% for p in ['low','normal','urgent'] %}
+            <option value="{{ p }}" {% if p == priority_filter %}selected{% endif %}>{{ p | title }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        {% endif %}
+        <div class="col-auto">
+          <button type="submit" class="btn btn-outline-primary btn-sm"><i class="bi bi-search me-1"></i>Filter</button>
+          <a href="{{ url_for(_list_ep) }}" class="btn btn-outline-secondary btn-sm ms-1">Clear</a>
+        </div>
+      </form>
+    </div>
+  </div>
+  <div class="card border-0 shadow-sm">
+    <div class="card-body p-0">
+      {% if jobs %}
+      <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+          <thead class="table-light">
+            <tr>
+              <th class="ps-3">Job No.</th>
+              <th>Customer</th>
+              {% if _is_mfg %}
+              <th>FG</th>
+              {% else %}
+              <th>Components</th>
+              <th>Priority</th>
+              {% endif %}
+              <th>Status</th>
+              <th>Delivery</th>
+              <th>Created</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for job in jobs %}
+            <tr>
+              <td class="ps-3">
+                <a href="{{ url_for('jobs.view_job', job_id=job.id) }}" class="fw-medium text-decoration-none">{{ job.job_no }}</a>
+              </td>
+              <td>{{ job.sap_customer_name_snap or '—' }}</td>
+              {% if _is_mfg %}
+              <td class="font-monospace small">{{ _fg_map.get(job.job_no) or '—' }}</td>
+              {% else %}
+              <td><span class="badge bg-light text-dark border">{{ job.header_line_count }}</span></td>
+              <td>
+                <span class="badge rounded-pill {% if job.priority == 'urgent' %}bg-danger{% elif job.priority == 'normal' %}bg-secondary{% else %}bg-light text-dark{% endif %}">
+                  {{ job.priority | title }}
+                </span>
+              </td>
+              {% endif %}
+              <td>
+                {% set status = job.overall_status %}
+                {% include 'partials/status_badge.html' %}
+              </td>
+              <td class="text-muted small">{{ job.delivery_date.strftime('%d %b %Y') if job.delivery_date else '—' }}</td>
+              <td class="text-muted small">{{ job.created_at.strftime('%d %b %Y') }}</td>
+              <td>
+                <a href="{{ url_for('jobs.view_job', job_id=job.id) }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-eye"></i></a>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if pagination.pages > 1 %}
+      <div class="d-flex justify-content-between align-items-center px-3 py-2 border-top">
+        <small class="text-muted">
+          Showing {{ ((pagination.page - 1) * 20) + 1 }}–{{ pagination.page * 20 if pagination.page * 20 < pagination.total else pagination.total }}
+          of {{ pagination.total }} jobs
+        </small>
+        <nav>
+          <ul class="pagination pagination-sm mb-0">
+            <li class="page-item {% if not pagination.has_prev %}disabled{% endif %}">
+              <a class="page-link" href="{{ url_for(_list_ep, page=pagination.prev_num, status=status_filter, customer=customer_filter, priority=priority_filter if not _is_mfg else none) }}">&laquo;</a>
+            </li>
+            {% for p in pagination.iter_pages() %}
+              {% if p %}
+              <li class="page-item {% if p == pagination.page %}active{% endif %}">
+                <a class="page-link" href="{{ url_for(_list_ep, page=p, status=status_filter, customer=customer_filter, priority=priority_filter if not _is_mfg else none) }}">{{ p }}</a>
+              </li>
+              {% else %}
+              <li class="page-item disabled"><span class="page-link">…</span></li>
+              {% endif %}
+            {% endfor %}
+            <li class="page-item {% if not pagination.has_next %}disabled{% endif %}">
+              <a class="page-link" href="{{ url_for(_list_ep, page=pagination.next_num, status=status_filter, customer=customer_filter, priority=priority_filter if not _is_mfg else none) }}">&raquo;</a>
+            </li>
+          </ul>
+        </nav>
+      </div>
+      {% endif %}
+      {% else %}
+      <div class="text-center text-muted py-5">
+        <i class="bi bi-inbox fs-1 d-block mb-2"></i>
+        No manufacturing jobs match your filters.
+      </div>
+      {% endif %}
+    </div>
+  </div>
+{% endblock %}
